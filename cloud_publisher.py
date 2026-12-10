@@ -213,6 +213,69 @@ def publish_facebook_reel(video_path, caption):
         print(f"[!] Facebook finish returned: {finish_res}")
         return None
 
+def publish_video_story_resumable(video_path):
+    """
+    Direct Resumable Binary Upload for Instagram Video Stories via rupload.facebook.com.
+    """
+    ig_id = get_verified_instagram_id()
+    token = "".join(CONFIG["page_access_token"].split())
+    file_size = os.path.getsize(video_path)
+
+    print(f"[*] Target Instagram Business ID for Video Story: {ig_id}")
+    print(f"[*] Step 1: Initializing Resumable Story Upload ({file_size} bytes)...")
+    init_res = requests.post(
+        f"{BASE_URL}/{ig_id}/media",
+        data={
+            "media_type": "STORIES",
+            "upload_type": "resumable",
+            "access_token": token
+        }
+    ).json()
+
+    if "id" not in init_res:
+        raise Exception(f"Failed to initialize resumable Story upload: {init_res}")
+
+    container_id = init_res["id"]
+    upload_uri = init_res.get("uri", f"https://rupload.facebook.com/ig-api-upload/{CONFIG['api_version']}/{container_id}")
+    print(f"[+] Story Container ID: {container_id}")
+
+    print("[*] Step 2: Streaming Story video binary to Meta servers...")
+    headers = {
+        "Authorization": f"OAuth {token}",
+        "offset": "0",
+        "file_size": str(file_size),
+        "Content-Type": "application/octet-stream"
+    }
+    with open(video_path, "rb") as f:
+        upload_res = requests.post(upload_uri, headers=headers, data=f, timeout=300)
+
+    if upload_res.status_code not in [200, 201]:
+        raise Exception(f"Meta Story binary upload failed (HTTP {upload_res.status_code}): {upload_res.text}")
+    print("[+] Story video bytes accepted by Meta servers!")
+
+    print("[*] Step 3: Waiting for Story container processing...")
+    status_url = f"{BASE_URL}/{container_id}?fields=status_code,status&access_token={token}"
+    for i in range(45):
+        time.sleep(5)
+        st = requests.get(status_url).json()
+        code = st.get("status_code")
+        print(f"    Story Status Check {i+1}: {code}")
+        if code == "FINISHED":
+            break
+        elif code == "ERROR":
+            raise Exception(f"Instagram Story processing error: {st}")
+
+    print("[*] Step 4: Publishing Video Story live to Instagram...")
+    pub_res = requests.post(
+        f"{BASE_URL}/{ig_id}/media_publish",
+        data={"creation_id": container_id, "access_token": token}
+    ).json()
+
+    if "id" in pub_res:
+        print(f"[🎉 SUCCESS] Video Story published live! Media ID: {pub_res['id']}")
+        return pub_res["id"]
+    raise Exception(f"Story publish failed: {pub_res}")
+
 def publish_story(media_url, is_video=False):
     ig_id = get_verified_instagram_id()
     token = CONFIG["page_access_token"]
@@ -527,24 +590,73 @@ def curate_and_publish_reel():
                 raise err
             print("[*] Retrying with another fresh candidate from the vault...")
 
+def pick_own_reel_for_story():
+    """
+    Picks one of @oceanwikipedia's own published reels via Graph API
+    (falls back to oceanwikipedia vault if API returns none).
+    """
+    ig_id = get_verified_instagram_id()
+    token = "".join(CONFIG["page_access_token"].split())
+    try:
+        res = requests.get(
+            f"{BASE_URL}/{ig_id}/media",
+            params={"fields": "id,media_type,media_product_type,permalink", "limit": 25, "access_token": token},
+            timeout=15
+        ).json()
+        own_reels = [
+            m["permalink"] for m in res.get("data", [])
+            if m.get("permalink") and (m.get("media_type") == "VIDEO" or m.get("media_product_type") == "REELS")
+        ]
+        if own_reels:
+            return random.choice(own_reels)
+    except Exception as e:
+        print(f"[!] Warning fetching own reels for story: {e}")
+
+    vault = load_curated_vault()
+    ow = vault.get("oceanwikipedia", [])
+    if ow:
+        return random.choice(ow)
+    raise Exception("No @oceanwikipedia reel found for Story.")
+
 def curate_and_publish_story():
     clean_old_files()
-    ocean_story_images = [
-        "https://images.unsplash.com/photo-1544551763-46a013bb70d5?auto=format&fit=crop&w=1080&h=1920&q=80",
-        "https://images.unsplash.com/photo-1682687220063-4742bd7fd538?auto=format&fit=crop&w=1080&h=1920&q=80",
-        "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1080&h=1920&q=80"
-    ]
-    img = random.choice(ocean_story_images)
-    print(f"[*] Publishing ocean daily story...")
-    story_id = publish_story(img, is_video=False)
-    alert_text = (
-        "🌊 <b>New Ocean Wikipedia Story Published!</b>\n\n"
-        f"📱 <b>Instagram Media ID:</b> <code>{story_id}</code>\n"
-        "🕒 <b>Type:</b> 24h Daily Ocean Story\n"
-        "✨ <i>Live on Instagram!</i>"
-    )
-    send_telegram_alert(alert_text)
-    return story_id
+    Path("temp").mkdir(exist_ok=True)
+    raw_video = Path("temp/story_raw.mp4")
+    ready_video = Path("temp/story_ready.mp4")
+
+    for attempt in range(1, 4):
+        selected_url = pick_own_reel_for_story()
+        print(f"\n[*] [Story Attempt {attempt}/3] Selected @oceanwikipedia reel: {selected_url}")
+        if raw_video.exists(): raw_video.unlink()
+        if ready_video.exists(): ready_video.unlink()
+
+        try:
+            subprocess.run(["yt-dlp", "-f", "mp4/best", "-o", str(raw_video), selected_url], check=True)
+            # Instagram Video Stories support up to 60s
+            subprocess.run([
+                "ffmpeg", "-y", "-i", str(raw_video),
+                "-t", "60",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k",
+                "-af", "volume=0.85",
+                "-movflags", "+faststart",
+                str(ready_video)
+            ], check=True)
+
+            story_id = publish_video_story_resumable(str(ready_video))
+            alert_text = (
+                "🌊 <b>New Ocean Wikipedia Video Story Published!</b>\n\n"
+                f"📱 <b>Instagram Media ID:</b> <code>{story_id}</code>\n"
+                f"🎬 <b>Source Reel:</b> {selected_url}\n"
+                "🕒 <b>Type:</b> 24h Ocean Reel Story\n"
+                "✨ <i>Live on Instagram!</i>"
+            )
+            send_telegram_alert(alert_text)
+            return story_id
+        except Exception as err:
+            print(f"[!] Story attempt {attempt} failed for {selected_url}: {err}")
+            if attempt == 3:
+                raise err
 
 if __name__ == "__main__":
     import sys
