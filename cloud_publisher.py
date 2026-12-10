@@ -19,8 +19,9 @@ CONFIG = {
 }
 
 TARGET_ACCOUNTS = [
-    "mbari_news",
     "schmidtocean",
+    "oceanstatement",
+    "mbari_news",
     "montereybayaquarium",
     "oceanwikipedia"
 ]
