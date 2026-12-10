@@ -19,7 +19,6 @@ CONFIG = {
 }
 
 TARGET_ACCOUNTS = [
-    "oceanstatement",
     "oceanwikipedia"
 ]
 
@@ -324,9 +323,7 @@ def select_candidate_reel(exclude_urls=None):
     
     print(f"[*] Post history count: {len(history)} entries")
     
-    # Alternate cleanly between oceanstatement and oceanwikipedia, strictly oldest-first
-    unique_sc_count = len({extract_shortcode(k) for k in history})
-    accounts = ["oceanstatement", "oceanwikipedia"] if (unique_sc_count % 2 == 0) else ["oceanwikipedia", "oceanstatement"]
+    accounts = list(TARGET_ACCOUNTS)
     
     # Pass 1: Fresh, unposted reels (strictly oldest-to-newest)
     for acc in accounts:
@@ -372,6 +369,53 @@ def select_candidate_reel(exclude_urls=None):
         return fallback_list[0][0], fallback_list[0][1]
 
     raise Exception("No candidate reel could be selected from curated vault.")
+
+
+def build_seo_caption(original_desc, target_user, ig_username):
+    """
+    Builds an SEO-optimized caption with natural ocean/marine keywords
+    and strictly 3-4 targeted hashtags per current Instagram/Meta best practices.
+    """
+    clean_lines = []
+    if original_desc:
+        for raw_line in original_desc.split("\n"):
+            line = raw_line.strip()
+            if not line:
+                continue
+            low = line.lower()
+            if line.startswith("#"):
+                continue
+            if any(low.startswith(p) for p in ("follow", "credit", "source", "vc:", "via ", "dm for", "tag a")):
+                continue
+            # Remove inline hashtags from body text for a cleaner SEO look
+            line_no_tags = re.sub(r"#\w+", "", line).strip()
+            if line_no_tags:
+                clean_lines.append(line_no_tags)
+
+    if clean_lines:
+        body = " ".join(clean_lines[:2])
+        if len(body) > 260:
+            body = body[:257].rsplit(" ", 1)[0] + "..."
+    else:
+        body = "Exploring the hidden wonders of marine life beneath the waves."
+
+    # Pick 3-4 targeted SEO hashtags based on content keywords
+    text_low = (body + " " + (original_desc or "")).lower()
+    if any(k in text_low for k in ("shark", "ray", "manta", "hammerhead")):
+        hashtags = "#sharks #marinelife #oceanlife #underwater"
+    elif any(k in text_low for k in ("whale", "orca", "dolphin", "humpback")):
+        hashtags = "#whales #marinelife #oceanlife #ocean"
+    elif any(k in text_low for k in ("octopus", "squid", "jellyfish", "deep sea", "deepsea", "abyss")):
+        hashtags = "#deepsea #marinelife #marinebiology #ocean"
+    elif any(k in text_low for k in ("coral", "reef", "turtle", "fish", "diver", "scuba")):
+        hashtags = "#coralreef #marinelife #underwater #ocean"
+    else:
+        hashtags = "#oceanlife #marinelife #deepsea #ocean"
+
+    cta = f"Follow @{ig_username} for daily ocean wonders, deep-sea discoveries, and marine life facts."
+    if target_user and target_user != ig_username:
+        return f"{body}\n\nCredit: @{target_user}\n{cta}\n\n{hashtags}"
+    return f"{body}\n\n{cta}\n\n{hashtags}"
 
 def curate_and_publish_reel():
     clean_old_files()
@@ -420,17 +464,8 @@ def curate_and_publish_reel():
             ]
             subprocess.run(ff_cmd, check=True)
             
-            # Generate clean, short caption
-            first_line = "Discovering the mesmerizing depths of our living planet."
-            if original_desc:
-                lines = [l.strip() for l in original_desc.split("\n") if l.strip() and not l.startswith("#") and not l.lower().startswith("follow") and not l.lower().startswith("credit")]
-                if lines:
-                    first_line = lines[0]
-                    
-            if target_user == CONFIG["instagram_username"]:
-                caption = f"{first_line}\n\nFollow @{CONFIG['instagram_username']} for daily ocean wonders.\n\n#oceanlife #marinelife #deepsea #marinebiology #underwater #ocean"
-            else:
-                caption = f"{first_line}\n\nCredit: @{target_user}\nFollow @{CONFIG['instagram_username']} for daily ocean wonders.\n\n#oceanlife #marinelife #deepsea #marinebiology #underwater #ocean"
+            # Generate SEO-optimized caption with 3-4 targeted hashtags
+            caption = build_seo_caption(original_desc, target_user, CONFIG["instagram_username"])
             
             # Direct Meta Resumable Binary Upload for Instagram
             ig_media_id = upload_and_publish_reel_resumable(str(ready_video), caption)
