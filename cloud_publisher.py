@@ -19,6 +19,9 @@ CONFIG = {
 }
 
 TARGET_ACCOUNTS = [
+    "mbari_news",
+    "schmidtocean",
+    "montereybayaquarium",
     "oceanwikipedia"
 ]
 
@@ -323,7 +326,9 @@ def select_candidate_reel(exclude_urls=None):
     
     print(f"[*] Post history count: {len(history)} entries")
     
-    accounts = list(TARGET_ACCOUNTS)
+    unique_sc_count = len({extract_shortcode(k) for k in history})
+    offset = unique_sc_count % len(TARGET_ACCOUNTS)
+    accounts = TARGET_ACCOUNTS[offset:] + TARGET_ACCOUNTS[:offset]
     
     # Pass 1: Fresh, unposted reels (strictly oldest-to-newest)
     for acc in accounts:
@@ -371,10 +376,34 @@ def select_candidate_reel(exclude_urls=None):
     raise Exception("No candidate reel could be selected from curated vault.")
 
 
+def extract_original_credit(original_desc, target_user, ig_username):
+    """
+    Preserves the original creator credit from the source caption whenever present
+    (e.g. Credit: @..., Video by @..., Source: @..., VC: @..., 📸 @...).
+    Falls back to target_user if it is an external account.
+    """
+    if original_desc:
+        credit_patterns = [
+            r'(?:credit|source|video\s*by|video|vc|footage|courtesy(?:\s+of)?|captured\s*by|filmed\s*by|by)\s*[:\-]?\s*@([A-Za-z0-9_.]+)',
+            r'(?:🎥|📸|📹|🎬)\s*[:\-]?\s*@([A-Za-z0-9_.]+)',
+        ]
+        found = []
+        for pat in credit_patterns:
+            for m in re.finditer(pat, original_desc, re.IGNORECASE):
+                handle = m.group(1).strip(".")
+                if handle.lower() != ig_username.lower() and handle not in found:
+                    found.append(handle)
+        if found:
+            return " ".join(f"@{h}" for h in found[:2])
+
+    if target_user and target_user.lower() != ig_username.lower():
+        return f"@{target_user}"
+    return None
+
 def build_seo_caption(original_desc, target_user, ig_username):
     """
-    Builds an SEO-optimized caption with natural ocean/marine keywords
-    and strictly 3-4 targeted hashtags per current Instagram/Meta best practices.
+    Builds an SEO-optimized caption with natural ocean/marine keywords,
+    preserved original creator credit, and strictly 3-4 targeted hashtags.
     """
     clean_lines = []
     if original_desc:
@@ -385,9 +414,8 @@ def build_seo_caption(original_desc, target_user, ig_username):
             low = line.lower()
             if line.startswith("#"):
                 continue
-            if any(low.startswith(p) for p in ("follow", "credit", "source", "vc:", "via ", "dm for", "tag a")):
+            if any(low.startswith(p) for p in ("follow", "credit", "source", "vc:", "vc ", "video by", "via ", "dm for", "tag a")):
                 continue
-            # Remove inline hashtags from body text for a cleaner SEO look
             line_no_tags = re.sub(r"#\w+", "", line).strip()
             if line_no_tags:
                 clean_lines.append(line_no_tags)
@@ -405,7 +433,7 @@ def build_seo_caption(original_desc, target_user, ig_username):
         hashtags = "#sharks #marinelife #oceanlife #underwater"
     elif any(k in text_low for k in ("whale", "orca", "dolphin", "humpback")):
         hashtags = "#whales #marinelife #oceanlife #ocean"
-    elif any(k in text_low for k in ("octopus", "squid", "jellyfish", "deep sea", "deepsea", "abyss")):
+    elif any(k in text_low for k in ("octopus", "squid", "jellyfish", "deep sea", "deepsea", "abyss", "rov", "mbari", "schmidt")):
         hashtags = "#deepsea #marinelife #marinebiology #ocean"
     elif any(k in text_low for k in ("coral", "reef", "turtle", "fish", "diver", "scuba")):
         hashtags = "#coralreef #marinelife #underwater #ocean"
@@ -413,8 +441,9 @@ def build_seo_caption(original_desc, target_user, ig_username):
         hashtags = "#oceanlife #marinelife #deepsea #ocean"
 
     cta = f"Follow @{ig_username} for daily ocean wonders, deep-sea discoveries, and marine life facts."
-    if target_user and target_user != ig_username:
-        return f"{body}\n\nCredit: @{target_user}\n{cta}\n\n{hashtags}"
+    credit = extract_original_credit(original_desc, target_user, ig_username)
+    if credit:
+        return f"{body}\n\nCredit: {credit}\n{cta}\n\n{hashtags}"
     return f"{body}\n\n{cta}\n\n{hashtags}"
 
 def curate_and_publish_reel():
